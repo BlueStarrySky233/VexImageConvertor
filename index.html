@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>VEX drawPixel / drawLine / drawRectangle / drawFilledPolygon Generator</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; background: #f8f8f8; }
+    .container { max-width: 900px; margin: auto; }
+    .section { background: white; padding: 16px; margin: 12px 0; border: 1px solid #ddd; border-radius: 6px; }
+    label { display: inline-block; min-width: 260px; margin: 6px 0; }
+    select, input[type=number], input[type=checkbox], button { padding: 6px; margin: 4px; }
+    #preview { max-width: 100%; max-height: 300px; border: 1px solid #aaa; margin: 12px 0; }
+    #output { width: 100%; height: 480px; font-family: Consolas, monospace; background: #1e1e1e; color: #d4d4d4; padding: 12px; }
+    .note { color: #555; font-size: 0.9em; }
+    .warning { color: #c9302c; font-size: 0.85em; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+
+  <h2>VEX V5 Image → Pixel/Line/Rect/Polygon Code Generator</h2>
+  <p class="note">Safe draw area ≈ 480 × 240 px</p>
+
+  <div class="section">
+    <label>1. Upload image:</label><br>
+    <input type="file" id="fileInput" accept="image/*" />
+    <br><br>
+    <img id="preview" alt="Preview" style="display:none;" />
+  </div>
+
+  <div class="section">
+    <label>2. Max width (px):</label>
+    <input type="number" id="maxW" value="120" min="10" max="480" /> <span class="note">(60–160 recommended)</span><br>
+
+    <label>3. Max height (px):</label>
+    <input type="number" id="maxH" value="100" min="10" max="240" /><br>
+
+    <label>4. Clamp mode:</label>
+    <select id="clampMode">
+      <option value="width">Clamp Width (fit to width, scale height)</option>
+      <option value="height">Clamp Height (fit to height, scale width)</option>
+      <option value="both">Fit inside both (smaller of the two fits)</option>
+    </select><br>
+
+    <label>5. Resize method:</label>
+    <select id="filter">
+      <option value="nearest">Nearest Neighbor (sharp / pixel art)</option>
+      <option value="bilinear">Bilinear (smooth)</option>
+      <option value="bicubic">Bicubic (best for photos)</option>
+    </select><br>
+
+    <label>
+      <input type="checkbox" id="useLines" checked />
+      Use drawLine for horizontal runs (fast)
+    </label><br>
+
+    <label>
+      <input type="checkbox" id="useRectangles" checked />
+      Use drawRectangle for same-color rectangles (faster & cleaner)
+    </label><br>
+
+    <label>
+      <input type="checkbox" id="usePolygons" />
+      Also try drawFilledPolygon as fallback
+    </label><br>
+
+    <div id="fillStepRow" class="hidden">
+      <label>Polygon fill step (1 = solid, higher = faster but gappier):</label>
+      <input type="number" id="fillStep" value="3" min="1" max="12" step="1" />
+      <span class="note">(recommended 2–5)</span>
+    </div>
+
+  </div>
+
+  <div class="section">
+    <button id="generate">Generate VEX Code</button>
+  </div>
+
+  <div class="section">
+    <h3>Generated Code (copy to project)</h3>
+    <textarea id="output" readonly></textarea>
+  </div>
+
+</div>
+
+<script>
+// ────────────────────────────────────────────────
+const fileInput     = document.getElementById('fileInput');
+const preview       = document.getElementById('preview');
+const maxW          = document.getElementById('maxW');
+const maxH          = document.getElementById('maxH');
+const clampMode     = document.getElementById('clampMode');
+const filterSel     = document.getElementById('filter');
+const useLines      = document.getElementById('useLines');
+const useRectangles = document.getElementById('useRectangles');
+const usePolygons   = document.getElementById('usePolygons');
+const fillStepInput = document.getElementById('fillStep');
+const fillStepRow   = document.getElementById('fillStepRow');
+const generateBtn   = document.getElementById('generate');
+const output        = document.getElementById('output');
+
+let originalImage = null;
+
+const VEX_W = 480;
+const VEX_H = 240;
+
+// Show/hide fillStep
+usePolygons.onchange = () => {
+  fillStepRow.classList.toggle('hidden', !usePolygons.checked);
+};
+
+// ────────────────────────────────────────────────
+fileInput.onchange = function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    preview.src = ev.target.result;
+    preview.style.display = 'block';
+
+    const img = new Image();
+    img.onload = () => { originalImage = img; };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+};
+
+// ────────────────────────────────────────────────
+generateBtn.onclick = function() {
+  if (!originalImage) {
+    alert("Please upload an image first.");
+    return;
+  }
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+
+  let srcW = originalImage.width;
+  let srcH = originalImage.height;
+
+  let limitW = parseInt(maxW.value) || 120;
+  let limitH = parseInt(maxH.value) || 100;
+
+  let fitW, fitH;
+  const mode = clampMode.value;
+  if (mode === 'width') {
+    fitW = limitW;
+    fitH = Math.round(srcH * limitW / srcW);
+  } else if (mode === 'height') {
+    fitH = limitH;
+    fitW = Math.round(srcW * limitH / srcH);
+  } else {
+    const ratio = Math.min(limitW / srcW, limitH / srcH, 1);
+    fitW = Math.round(srcW * ratio);
+    fitH = Math.round(srcH * ratio);
+  }
+
+  fitW = Math.max(1, Math.min(fitW, VEX_W));
+  fitH = Math.max(1, Math.min(fitH, VEX_H));
+
+  canvas.width  = fitW;
+  canvas.height = fitH;
+
+  let modeVal = filterSel.value;
+  if (modeVal === 'nearest')      ctx.imageSmoothingEnabled = false;
+  else if (modeVal === 'bilinear') ctx.imageSmoothingQuality = 'low';
+  else                            ctx.imageSmoothingQuality = 'high';
+
+  ctx.drawImage(originalImage, 0, 0, srcW, srcH, 0, 0, fitW, fitH);
+
+  const imgData = ctx.getImageData(0, 0, fitW, fitH).data;
+  const offsetX = Math.floor((VEX_W - fitW) / 2);
+  const offsetY = Math.floor((VEX_H - fitH) / 2);
+
+  const fillStep = parseInt(fillStepInput.value) || 3;
+
+  // ── Generate code ─────────────────────────────────────
+  let code = `// Generated: ${fitW}×${fitH}  (${modeVal}, clamp=${mode})\n`;
+  code    += `// Center: (${offsetX}, ${offsetY})\n`;
+  if (usePolygons.checked) code += `// fillStep = ${fillStep}\n`;
+  code    += `\nvoid drawMyImage() {\n`;
+  code    += `  Brain.Screen.clearScreen();\n\n`;
+
+  const rectEnabled   = useRectangles.checked;
+  const polyEnabled   = usePolygons.checked && useLines.checked;
+  const linesEnabled  = useLines.checked;
+
+  if (!linesEnabled && !rectEnabled && !polyEnabled) {
+    // Pure pixel mode
+    let lastColor = null;
+    for (let y = 0; y < fitH; y++) {
+      for (let x = 0; x < fitW; x++) {
+        const hex = getPixelHex(imgData, x, y, fitW);
+        if (hex !== lastColor) {
+          code += `  Brain.Screen.setPenColor("${hex}");\n`;
+          code += `  Brain.Screen.setFillColor("${hex}");\n`;
+          lastColor = hex;
+        }
+        code += `  Brain.Screen.drawPixel(${offsetX + x}, ${offsetY + y});\n`;
+      }
+    }
+  } else {
+    // ── Rectangle / Polygon / Line mode ──────────────────
+    const visited = new Array(fitH * fitW).fill(false);
+
+    for (let y = 0; y < fitH; y++) {
+      for (let x = 0; x < fitW; x++) {
+        const idx = y * fitW + x;
+        if (visited[idx]) continue;
+
+        const color = getPixelHex(imgData, x, y, fitW);
+        let maxW = 1, maxH = 1;
+
+        // Grow right
+        while (x + maxW < fitW && !visited[idx + maxW] && getPixelHex(imgData, x + maxW, y, fitW) === color) maxW++;
+
+        // Grow down
+        let h = 1;
+        while (y + h < fitH) {
+          let rowOk = true;
+          for (let rw = 0; rw < maxW; rw++) {
+            if (getPixelHex(imgData, x + rw, y + h, fitW) !== color) {
+              rowOk = false;
+              break;
+            }
+          }
+          if (!rowOk) break;
+          maxH = h + 1;
+          h++;
+        }
+
+        // Mark visited
+        for (let ry = 0; ry < maxH; ry++) {
+          for (let rx = 0; rx < maxW; rx++) {
+            visited[(y + ry) * fitW + (x + rx)] = true;
+          }
+        }
+
+        const area = maxW * maxH;
+        const minRectSize = 6;   // tune as needed
+
+        if (rectEnabled && maxW >= minRectSize && maxH >= minRectSize) {
+          // Prefer drawRectangle (filled + outline same color)
+          code += `  Brain.Screen.setPenColor("${color}");\n`;
+          code += `  Brain.Screen.setFillColor("${color}");\n`;
+          code += `  Brain.Screen.drawRectangle(${offsetX + x}, ${offsetY + y}, ${maxW}, ${maxH});\n\n`;
+        } else if (polyEnabled && area >= 16) {
+          // drawFilledPolygon fallback
+          const verts = [
+            [x, y],
+            [x + maxW - 1, y],
+            [x + maxW - 1, y + maxH - 1],
+            [x, y + maxH - 1]
+          ].map(([px, py]) => `{${offsetX + px}, ${offsetY + py}}`);
+
+          code += `  drawFilledPolygon(\n`;
+          code += `    {${verts.join(", ")}},\n`;
+          code += `    0, "${color}", "${color}", ${fillStep}\n`;
+          code += `  );\n\n`;
+        } else if (linesEnabled) {
+          // Horizontal lines fallback
+          for (let ry = 0; ry < maxH; ry++) {
+            code += `  Brain.Screen.setPenColor("${color}");\n`;
+            code += `  Brain.Screen.drawLine(${offsetX + x}, ${offsetY + y + ry}, ${offsetX + x + maxW - 1}, ${offsetY + y + ry});\n`;
+          }
+          code += `\n`;
+        } else {
+          // Worst case: pixels
+          for (let ry = 0; ry < maxH; ry++) {
+            for (let rx = 0; rx < maxW; rx++) {
+              code += `  Brain.Screen.setPenColor("${color}");\n`;
+              code += `  Brain.Screen.drawPixel(${offsetX + x + rx}, ${offsetY + y + ry});\n`;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  code += `}\n\n`;
+  code += `// Requires: drawFilledPolygon function if used\n`;
+
+  output.value = code;
+  output.scrollTop = 0;
+};
+
+// ────────────────────────────────────────────────
+function getPixelHex(data, x, y, w) {
+  const i = (y * w + x) * 4;
+  const r = data[i], g = data[i+1], b = data[i+2];
+  return "#" + [r,g,b].map(c => c.toString(16).padStart(2,'0')).join('');
+}
+
+</script>
+
+</body>
+</html>
